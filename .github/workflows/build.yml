@@ -28,16 +28,31 @@ jobs:
     env:
       KICAD_BRANCH: ${{ github.event.inputs.kicad_branch || '9.0' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
       - name: Pobranie bibliotek KiCad (GitLab)
         run: |
-          git clone --depth 1 --branch "$KICAD_BRANCH" https://gitlab.com/kicad/libraries/kicad-symbols.git src/symbols
-          git clone --depth 1 --branch "$KICAD_BRANCH" https://gitlab.com/kicad/libraries/kicad-footprints.git src/footprints
+          set -eu
+          # Gałąź (np. 9.0 albo master), a gdy jej nie ma – najnowszy tag z tej serii (np. 9.0.7), na końcu master.
+          fetch() {
+            repo="https://gitlab.com/kicad/libraries/$1.git"; dir="$2"
+            ref="$KICAD_BRANCH"
+            if ! git ls-remote --exit-code --heads "$repo" "$ref" >/dev/null; then
+              tag=$(git ls-remote --tags --refs "$repo" "${KICAD_BRANCH}*" | sed 's#.*refs/tags/##' | grep -v -- '-rc' | sort -V | tail -n1 || true)
+              if [ -n "$tag" ]; then ref="$tag"; else ref=master; fi
+              echo "::notice::$1: brak gałęzi $KICAD_BRANCH – używam $ref" >&2
+            fi
+            git clone --depth 1 --branch "$ref" "$repo" "$dir"
+            echo "$ref"
+          }
+          SYM_BR=$(fetch kicad-symbols src/symbols | tail -n1)
+          FP_BR=$(fetch kicad-footprints src/footprints | tail -n1)
+          echo "USED_REF=$SYM_BR" >> "$GITHUB_ENV"
           echo "SYM_REF=$(git -C src/symbols rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "FP_REF=$(git -C src/footprints rev-parse HEAD)" >> "$GITHUB_ENV"
+          ls src/symbols | head -5; ls src/footprints | head -5
       - name: Czy coś się zmieniło?
         id: check
         run: |
@@ -47,7 +62,7 @@ jobs:
           fi
       - name: Budowa indeksu
         if: steps.check.outputs.same != '1'
-        run: node build.mjs --symbols src/symbols --footprints src/footprints --out dist --ref "$KICAD_BRANCH" --symbolsRef "$SYM_REF" --footprintsRef "$FP_REF"
+        run: node build.mjs --symbols src/symbols --footprints src/footprints --out dist --ref "$USED_REF" --symbolsRef "$SYM_REF" --footprintsRef "$FP_REF"
       - name: Publikacja na gałęzi data
         if: steps.check.outputs.same != '1'
         run: |
@@ -57,5 +72,5 @@ jobs:
           git config user.name "wirecraft-library-bot"
           git config user.email "wirecraft-library-bot@users.noreply.github.com"
           git add -A
-          git commit -q -m "Biblioteki KiCad ${KICAD_BRANCH} (symbole ${SYM_REF:0:8}, footprinty ${FP_REF:0:8})"
+          git commit -q -m "Biblioteki KiCad ${USED_REF} (symbole ${SYM_REF:0:8}, footprinty ${FP_REF:0:8})"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" data
