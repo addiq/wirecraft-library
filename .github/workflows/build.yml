@@ -1,0 +1,61 @@
+# WireCraft – biblioteka online z bibliotek KiCad.
+# Raz w tygodniu (i na żądanie) pobiera biblioteki KiCad z GitLaba, buduje indeks i publikuje wszystko na gałęzi
+# `data` jako jeden commit (bez historii – repozytorium nie rośnie). Aplikacja czyta pliki z
+# https://raw.githubusercontent.com/<użytkownik>/<repozytorium>/data/
+name: Biblioteka KiCad dla WireCraft
+
+on:
+  schedule:
+    - cron: '17 3 * * 1' # poniedziałek 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      kicad_branch:
+        description: 'Gałąź bibliotek KiCad (np. 9.0, master)'
+        default: '9.0'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kicad-library
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KICAD_BRANCH: ${{ github.event.inputs.kicad_branch || '9.0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Pobranie bibliotek KiCad (GitLab)
+        run: |
+          git clone --depth 1 --branch "$KICAD_BRANCH" https://gitlab.com/kicad/libraries/kicad-symbols.git src/symbols
+          git clone --depth 1 --branch "$KICAD_BRANCH" https://gitlab.com/kicad/libraries/kicad-footprints.git src/footprints
+          echo "SYM_REF=$(git -C src/symbols rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "FP_REF=$(git -C src/footprints rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Czy coś się zmieniło?
+        id: check
+        run: |
+          prev=$(curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/data/index/libraries.json" || echo '{}')
+          if echo "$prev" | grep -q "\"symbols\":\"$SYM_REF\"" && echo "$prev" | grep -q "\"footprints\":\"$FP_REF\"" && [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "same=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Budowa indeksu
+        if: steps.check.outputs.same != '1'
+        run: node build.mjs --symbols src/symbols --footprints src/footprints --out dist --ref "$KICAD_BRANCH" --symbolsRef "$SYM_REF" --footprintsRef "$FP_REF"
+      - name: Publikacja na gałęzi data
+        if: steps.check.outputs.same != '1'
+        run: |
+          cp README-data.md dist/README.md
+          cd dist
+          git init -q -b data
+          git config user.name "wirecraft-library-bot"
+          git config user.email "wirecraft-library-bot@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Biblioteki KiCad ${KICAD_BRANCH} (symbole ${SYM_REF:0:8}, footprinty ${FP_REF:0:8})"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" data
